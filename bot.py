@@ -127,7 +127,7 @@ class Client:
         return out
 
     def gamma_markets(self):
-        url = (GAMMA + "?closed=false&active=true&order=liquidity"
+        url = (GAMMA + "?closed=false&active=true&order=volume24hr"
                "&ascending=false&limit=500")
         return self.call("GET", url, auth=False)
 
