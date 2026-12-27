@@ -127,7 +127,7 @@ class Client:
         return out
 
     def gamma_markets(self):
-        url = (GAMMA + "?closed=false&active=true&order=volume24hr"
+        url = (GAMMA + "?closed=false&active=true&order=liquidity"
                "&ascending=false&limit=500")
         return self.call("GET", url, auth=False)
 
@@ -236,18 +236,21 @@ def tick(client, state, state_path, commit8):
             if not inst:
                 continue
             price_by_symbol[inst["symbol"]] = p
-            if not (0.80 <= p <= 0.97):
+            if not (0.72 <= p <= 0.98):
                 continue
-            if liq < 30000 or vol < 8000:
+            if liq < 8000 or vol < 2000:
                 continue
-            if end is None or end < now + 6 * 3600 or end > RACE_END + 36 * 3600:
+            if end is None or end < now + 6 * 3600 or end > RACE_END + 10 * 86400:
                 continue
             if bid is not None and ask is not None and float(ask) - float(bid) > 0.02:
                 continue
-            if inst["symbol"] in held or inst["symbol"] in open_buys:
+            if inst["symbol"] in open_buys:
                 continue
+            held_mv = held.get(inst["symbol"], {}).get("mv", 0)
+            if held_mv > equity * 0.025:
+                continue  # per-name cap reached; smaller holdings may top up
             # score: resolve-in-window first, then liquidity, price sweet spot
-            in_window = 1.0 if end <= RACE_END else 0.4
+            in_window = 1.0 if end <= RACE_END else max(0.0, 0.5 - (end - RACE_END) / 864000)
             sweet = 1.0 - abs(p - 0.90) * 2.0
             score = in_window * 2 + sweet + min(liq, 500000) / 500000 + min(vol, 500000) / 1000000
             side_ask = None
@@ -308,12 +311,25 @@ def tick(client, state, state_path, commit8):
         return
     budget = equity * room
     placed = 0
+    themes = ("CUBA", "IRAN", "UKRAINE", "RUSSIA", "BITCOIN", "ETHEREUM",
+              "AI_MODEL", "TAIWAN", "VENEZUELA", "ISRAEL", "GAZA")
+    theme_mv = {}
+    for sym, pos in held.items():
+        for t in themes:
+            if t in sym:
+                theme_mv[t] = theme_mv.get(t, 0) + pos["mv"]
     for c in candidates:
         if budget < equity * 0.004 or len(held) + len(open_buys) + placed >= MAX_NAMES:
             break
         p = c["price"]
         stake = equity * 0.012 * min(1.5, max(0.5, (1 - p) / 0.10)) * size_mult
-        stake = min(stake, budget, equity * 0.02)
+        held_mv = held.get(c["symbol"], {}).get("mv", 0)
+        if held_mv > 0:
+            stake = min(stake, equity * 0.006)  # top up in tranches
+        stake = min(stake, budget, equity * 0.02, equity * 0.025 - held_mv)
+        theme = next((t for t in themes if t in c["symbol"]), None)
+        if theme and theme_mv.get(theme, 0) + stake > equity * 0.06:
+            continue  # correlated cluster cap
         qty = math.floor((stake / p) * 100) / 100
         if qty < 5:
             continue
@@ -327,6 +343,8 @@ def tick(client, state, state_path, commit8):
             continue
         budget -= qty * limit
         placed += 1
+        if theme:
+            theme_mv[theme] = theme_mv.get(theme, 0) + qty * limit
         time.sleep(1)
     log("tick done, placed", placed, "candidates", len(candidates))
 
