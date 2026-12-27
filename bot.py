@@ -58,25 +58,51 @@ def save_json(path, obj):
 
 
 class Client:
+    """HTTP with retries; requests (gzip) when available, urllib otherwise.
+
+    The predicted.gg API drops large uncompressed responses mid-read, so
+    gzip transport is what makes the instruments list reliable.
+    """
+
     def __init__(self, api_key):
         self.headers = {"Authorization": "Bearer " + api_key,
                         "User-Agent": "calibrated-compass/1.0",
                         "Content-Type": "application/json"}
+        try:
+            import requests
+            self.session = requests.Session()
+        except Exception:
+            self.session = None
 
     def call(self, method, url, body=None, auth=True):
-        data = json.dumps(body).encode() if body is not None else None
         headers = dict(self.headers) if auth else {"User-Agent": "calibrated-compass/1.0"}
         last = None
         for attempt in range(6):
             try:
-                req = urllib.request.Request(url, data=data, headers=headers, method=method)
-                with urllib.request.urlopen(req, timeout=30) as r:
-                    raw = r.read()
-                    return json.loads(raw) if raw else {}
+                if self.session is not None:
+                    r = self.session.request(method, url, json=body,
+                                             headers=headers, timeout=30)
+                    if r.status_code < 500:
+                        if r.status_code >= 400:
+                            raise RuntimeError(
+                                f"HTTP {r.status_code} {method} {url}: {r.text[:400]}")
+                        return r.json() if r.content else {}
+                    last = RuntimeError(f"HTTP {r.status_code}")
+                else:
+                    data = json.dumps(body).encode() if body is not None else None
+                    h = dict(headers, **{"Accept-Encoding": "gzip"})
+                    req = urllib.request.Request(url, data=data, headers=h, method=method)
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        raw = resp.read()
+                        if resp.headers.get("Content-Encoding") == "gzip":
+                            import gzip
+                            raw = gzip.decompress(raw)
+                        return json.loads(raw) if raw else {}
+            except RuntimeError:
+                raise
             except urllib.error.HTTPError as e:
-                raw = e.read()[:400]
                 if e.code < 500:
-                    raise RuntimeError(f"HTTP {e.code} {method} {url}: {raw!r}")
+                    raise RuntimeError(f"HTTP {e.code} {method} {url}: {e.read()[:400]!r}")
                 last = e
             except Exception as e:  # transport drops are common on this API
                 last = e
